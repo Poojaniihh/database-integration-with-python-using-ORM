@@ -1,10 +1,12 @@
+from typing import List
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 from starlette.exceptions import HTTPException
 
 from database_config import get_db
-from resp_models import UserResponse, UserCreate
+from resp_models import UserCreate, UserResponse
 from user_repository import UserRepository
 
 router = APIRouter(prefix="/users", tags=["Users"])

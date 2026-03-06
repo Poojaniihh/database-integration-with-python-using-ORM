@@ -40,12 +40,3 @@ class UserRepository:
         query = select(User).offset(skip).limit(limit)
         result = await self.db.execute(query)
         return result.scalars().all()
-
-
-
-
-
-
-
-
-
