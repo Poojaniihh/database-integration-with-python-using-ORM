@@ -1,13 +1,21 @@
+from uuid import uuid4
+
+import psycopg
 from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain_community.agent_toolkits import SQLDatabaseToolkit
 from langchain_community.utilities import SQLDatabase
+from langchain_core.messages import SystemMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.postgres import PostgresSaver
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from db_models import PendingRequest
 
 load_dotenv()
 
-DB_URL = "postgresql://cclarke:admin@localhost:5432/keells"
+DB_URL = "postgresql://postgres:postgres@localhost:5433/keells"
 
 db = SQLDatabase.from_uri(DB_URL)
 
@@ -37,12 +45,70 @@ DO NOT make any DML statements (INSERT, UPDATE, DELETE, DROP etc.) to the databa
     top_k=5
 )
 
+conn = psycopg.connect(DB_URL)
+checkpointer = PostgresSaver(conn=conn)
+checkpointer.setup()
+
 agent = create_agent(
     model,
     tools,
     system_prompt=system_prompt,
-    checkpointer=InMemorySaver()
+    checkpointer=checkpointer
 )
+
+async def approve_and_execute(
+        approval_id:str,
+        approve:bool,
+        session: AsyncSession
+):
+    pending_request = await session.get(PendingRequest, approval_id)
+    #fetches the record corresponding to PK
+
+    if not pending_request:
+        raise ValueError(f"Record not found for this approval id - {approval_id}")
+
+    if pending_request.status != "pending":
+        raise ValueError("This request has already been processed")
+
+    if not approve:
+        pending_request.status = "Rejected"
+        await session.commit()
+        return "Rejected"
+
+    result = db.run(pending_request.sql)
+
+    pending_request.status = "approved"
+    await session.commit()
+    return  str(result)
+
+async def propose_dml_statement_for_human_approval(
+        query: str,
+        session:AsyncSession
+):
+    schema_details = db.get_table_info()
+    prompt = f"""
+    You are a SQL assistant, Generate Exactly INSERT,UPDATE,DELETE Statements
+    Depending on the users requirement for {db.dialect}. User Provided Schema and DO NOT
+    output  anything except for the SQL statement. Do not Wrap it in code fences. 
+    {schema_details} 
+    User Request - {query}  
+    """
+    resp = model.invoke([
+        SystemMessage(content="You only Return a single SQL Statement"),
+        HumanMessage(content=prompt)
+    ])
+    sql = resp.content if hasattr(resp, "content") else str(resp)
+    approval_id = str(uuid4())
+
+    pending_request = PendingRequest(
+        id=approval_id,
+        query=query,
+        sql=sql,
+        status="pending"
+    )
+    session.add(pending_request)
+    await session.commit()
+    return {"approval_id": approval_id, "sql": sql}
 
 def query_db_with_natural_language(user_input: str, thread_id: str = "1"):
     try:
